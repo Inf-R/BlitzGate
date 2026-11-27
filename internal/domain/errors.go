@@ -14,4 +14,5 @@ var (
 	ErrOrderNotPayable       = errors.New("order is not in a payable state")
 	ErrInvalidInput          = errors.New("invalid input")
 	ErrMissingIdempotencyKey = errors.New("Idempotency-Key header is required")
+	ErrDeliveryNotReplayable = errors.New("only DEAD_LETTER webhook deliveries can be replayed")
 )

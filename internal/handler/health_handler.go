@@ -11,21 +11,23 @@ import (
 )
 
 type HealthHandler struct {
-	db domain.HealthChecker
+	db    domain.HealthChecker
+	redis domain.HealthChecker
 }
 
-func NewHealthHandler(db domain.HealthChecker) *HealthHandler {
-	return &HealthHandler{db: db}
+func NewHealthHandler(db, redis domain.HealthChecker) *HealthHandler {
+	return &HealthHandler{db: db, redis: redis}
 }
 
 type HealthResponse struct {
 	Status   string `json:"status" example:"ok"`
 	Database string `json:"database" example:"up"`
+	Redis    string `json:"redis" example:"up"`
 }
 
 // Check godoc
 // @Summary      Health check
-// @Description  Returns API and PostgreSQL connectivity status
+// @Description  Returns API, PostgreSQL, and Redis connectivity status
 // @Tags         System
 // @Produce      json
 // @Success      200  {object}  response.Envelope{data=HealthResponse}
@@ -35,23 +37,39 @@ func (h *HealthHandler) Check(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
 
-	if err := h.db.Ping(ctx); err != nil {
+	res := HealthResponse{
+		Status:   "ok",
+		Database: "up",
+		Redis:    "up",
+	}
+
+	healthy := true
+	if h.db != nil {
+		if err := h.db.Ping(ctx); err != nil {
+			res.Database = "down"
+			healthy = false
+		}
+	}
+
+	if h.redis == nil {
+		res.Redis = "disabled"
+	} else if err := h.redis.Ping(ctx); err != nil {
+		res.Redis = "down"
+		healthy = false
+	}
+
+	if !healthy {
+		res.Status = "degraded"
 		c.JSON(http.StatusServiceUnavailable, response.Envelope{
 			Success: false,
-			Data: HealthResponse{
-				Status:   "degraded",
-				Database: "down",
-			},
+			Data:    res,
 			Error: &response.ErrorBody{
-				Code:    "DATABASE_UNAVAILABLE",
-				Message: "database health check failed",
+				Code:    "DEPENDENCY_UNAVAILABLE",
+				Message: "one or more backend dependencies failed health check",
 			},
 		})
 		return
 	}
 
-	response.OK(c, HealthResponse{
-		Status:   "ok",
-		Database: "up",
-	})
+	response.OK(c, res)
 }

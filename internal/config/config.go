@@ -23,17 +23,29 @@ type Config struct {
 	JWTExpiresIn      time.Duration
 	SeedAdminEmail    string
 	SeedAdminPassword string
+
+	// Rate limiting & caching
+	RateLimitAuthMax     int
+	RateLimitAuthWindow  time.Duration
+	RateLimitOrderMax    int
+	RateLimitOrderWindow time.Duration
+	EventCacheTTL        time.Duration
+
+	// Worker & webhook delivery
+	WorkerConcurrency     int
+	WebhookHTTPTimeout    time.Duration
+	WebhookMaxAttempts    int
+	WebhookRetryBaseDelay time.Duration
 }
 
 func Load() (*Config, error) {
 	// Load .env if present (safe to ignore in production containers)
 	_ = godotenv.Load()
 
-	jwtTTL, err := time.ParseDuration(getEnv("JWT_EXPIRES_IN", "24h"))
+	jwtTTL, err := parseDurationEnv("JWT_EXPIRES_IN", 24*time.Hour)
 	if err != nil {
-		return nil, fmt.Errorf("invalid JWT_EXPIRES_IN: %w", err)
+		return nil, err
 	}
-
 	dbMaxConns, err := parseInt32Env("DB_MAX_CONNS", 25)
 	if err != nil {
 		return nil, err
@@ -47,20 +59,70 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	rlAuthMax, err := parseIntEnv("RATE_LIMIT_AUTH_MAX", 20)
+	if err != nil {
+		return nil, err
+	}
+	rlAuthWin, err := parseDurationEnv("RATE_LIMIT_AUTH_WINDOW", time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	rlOrderMax, err := parseIntEnv("RATE_LIMIT_ORDER_MAX", 10)
+	if err != nil {
+		return nil, err
+	}
+	rlOrderWin, err := parseDurationEnv("RATE_LIMIT_ORDER_WINDOW", time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	eventCacheTTL, err := parseDurationEnv("EVENT_CACHE_TTL", 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+
+	workerConc, err := parseIntEnv("WORKER_CONCURRENCY", 10)
+	if err != nil {
+		return nil, err
+	}
+	webhookTimeout, err := parseDurationEnv("WEBHOOK_HTTP_TIMEOUT", 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	webhookMaxAttempts, err := parseIntEnv("WEBHOOK_MAX_ATTEMPTS", 5)
+	if err != nil {
+		return nil, err
+	}
+	if webhookMaxAttempts < 1 {
+		webhookMaxAttempts = 1
+	}
+	webhookRetryBase, err := parseDurationEnv("WEBHOOK_RETRY_BASE_DELAY", 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+
 	cfg := &Config{
-		AppEnv:            getEnv("APP_ENV", "development"),
-		AppPort:           getEnv("APP_PORT", "8080"),
-		LogLevel:          getEnv("LOG_LEVEL", "info"),
-		DatabaseURL:       os.Getenv("DATABASE_URL"),
-		DBMaxConns:        dbMaxConns,
-		DBMinConns:        dbMinConns,
-		RedisAddr:         getEnv("REDIS_ADDR", "localhost:6379"),
-		RedisPassword:     os.Getenv("REDIS_PASSWORD"),
-		RedisDB:           redisDB,
-		JWTSecret:         os.Getenv("JWT_SECRET"),
-		JWTExpiresIn:      jwtTTL,
-		SeedAdminEmail:    os.Getenv("SEED_ADMIN_EMAIL"),
-		SeedAdminPassword: os.Getenv("SEED_ADMIN_PASSWORD"),
+		AppEnv:                getEnv("APP_ENV", "development"),
+		AppPort:               getEnv("APP_PORT", "8080"),
+		LogLevel:              getEnv("LOG_LEVEL", "info"),
+		DatabaseURL:           os.Getenv("DATABASE_URL"),
+		DBMaxConns:            dbMaxConns,
+		DBMinConns:            dbMinConns,
+		RedisAddr:             getEnv("REDIS_ADDR", "localhost:6379"),
+		RedisPassword:         os.Getenv("REDIS_PASSWORD"),
+		RedisDB:               redisDB,
+		JWTSecret:             os.Getenv("JWT_SECRET"),
+		JWTExpiresIn:          jwtTTL,
+		SeedAdminEmail:        os.Getenv("SEED_ADMIN_EMAIL"),
+		SeedAdminPassword:     os.Getenv("SEED_ADMIN_PASSWORD"),
+		RateLimitAuthMax:      rlAuthMax,
+		RateLimitAuthWindow:   rlAuthWin,
+		RateLimitOrderMax:     rlOrderMax,
+		RateLimitOrderWindow:  rlOrderWin,
+		EventCacheTTL:         eventCacheTTL,
+		WorkerConcurrency:     workerConc,
+		WebhookHTTPTimeout:    webhookTimeout,
+		WebhookMaxAttempts:    webhookMaxAttempts,
+		WebhookRetryBaseDelay: webhookRetryBase,
 	}
 
 	if cfg.DatabaseURL == "" {
@@ -102,4 +164,16 @@ func parseIntEnv(key string, fallback int) (int, error) {
 		return 0, fmt.Errorf("invalid %s: %w", key, err)
 	}
 	return n, nil
+}
+
+func parseDurationEnv(key string, fallback time.Duration) (time.Duration, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s: %w", key, err)
+	}
+	return d, nil
 }

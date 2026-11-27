@@ -42,6 +42,11 @@ type CreateOrderInput struct {
 	Quantity     int    `json:"quantity" binding:"required,min=1,max=10"`
 }
 
+type CreateWebhookInput struct {
+	TargetURL  string   `json:"target_url" binding:"required,url"`
+	EventTypes []string `json:"event_types"`
+}
+
 type AuthService interface {
 	Register(ctx context.Context, input RegisterInput) (*AuthResponse, error)
 	Login(ctx context.Context, input LoginInput) (*AuthResponse, error)
@@ -59,4 +64,12 @@ type OrderService interface {
 	GetOrder(ctx context.Context, userID, role, orderID string) (*Order, error)
 	ListMyOrders(ctx context.Context, userID string, limit, offset int) ([]Order, error)
 	PayOrder(ctx context.Context, userID, orderID string) (*Order, error)
+}
+
+type WebhookService interface {
+	RegisterEndpoint(ctx context.Context, ownerID string, input CreateWebhookInput) (*WebhookEndpoint, error)
+	ListEndpoints(ctx context.Context, limit, offset int) ([]WebhookEndpoint, error)
+	ListDeliveries(ctx context.Context, status string, limit, offset int) ([]WebhookDelivery, error)
+	DispatchOrderPaid(ctx context.Context, order *Order) error
+	ReplayDelivery(ctx context.Context, deliveryID string) (*WebhookDelivery, error)
 }

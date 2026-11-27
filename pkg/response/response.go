@@ -82,6 +82,8 @@ func DomainError(c *gin.Context, err error) {
 		ErrorWithCode(c, http.StatusConflict, "ORDER_ALREADY_PAID", err.Error())
 	case errors.Is(err, domain.ErrOrderNotPayable):
 		ErrorWithCode(c, http.StatusConflict, "ORDER_NOT_PAYABLE", err.Error())
+	case errors.Is(err, domain.ErrDeliveryNotReplayable):
+		ErrorWithCode(c, http.StatusConflict, "DELIVERY_NOT_REPLAYABLE", err.Error())
 	case errors.Is(err, domain.ErrMissingIdempotencyKey):
 		ErrorWithCode(c, http.StatusBadRequest, "MISSING_IDEMPOTENCY_KEY", err.Error())
 	case errors.Is(err, domain.ErrInvalidInput):

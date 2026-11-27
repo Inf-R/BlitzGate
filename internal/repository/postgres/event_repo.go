@@ -189,3 +189,15 @@ func (r *EventRepository) FindByIDWithTiers(ctx context.Context, id string) (*do
 
 	return &e, nil
 }
+
+func (r *EventRepository) FindEventIDByTierID(ctx context.Context, tierID string) (string, error) {
+	const query = `SELECT event_id FROM ticket_tiers WHERE id = $1`
+	var eventID string
+	if err := r.pool.QueryRow(ctx, query, tierID).Scan(&eventID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", domain.ErrNotFound
+		}
+		return "", fmt.Errorf("find event id by tier id: %w", err)
+	}
+	return eventID, nil
+}

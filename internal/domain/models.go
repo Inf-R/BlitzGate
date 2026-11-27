@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
 	RoleUser  = "USER"
@@ -14,6 +17,13 @@ const (
 	OrderStatusPaid      = "PAID"
 	OrderStatusCancelled = "CANCELLED"
 	OrderStatusExpired   = "EXPIRED"
+
+	WebhookEventOrderPaid = "order.paid"
+
+	WebhookStatusPending    = "PENDING"
+	WebhookStatusSuccess    = "SUCCESS"
+	WebhookStatusRetrying   = "RETRYING"
+	WebhookStatusDeadLetter = "DEAD_LETTER"
 )
 
 type User struct {
@@ -61,4 +71,33 @@ type Order struct {
 	PaidAt         *time.Time `json:"paid_at,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+type WebhookEndpoint struct {
+	ID         string    `json:"id"`
+	OwnerID    string    `json:"owner_id"`
+	TargetURL  string    `json:"target_url"`
+	SecretKey  string    `json:"secret_key,omitempty"`
+	EventTypes []string  `json:"event_types"`
+	IsActive   bool      `json:"is_active"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type WebhookDelivery struct {
+	ID             string          `json:"id"`
+	EndpointID     string          `json:"endpoint_id"`
+	TargetURL      string          `json:"target_url,omitempty"`
+	SecretKey      string          `json:"-"`
+	OrderID        string          `json:"order_id"`
+	EventType      string          `json:"event_type"`
+	Payload        json.RawMessage `json:"payload" swaggertype:"object"`
+	Status         string          `json:"status"`
+	AttemptCount   int             `json:"attempt_count"`
+	MaxAttempts    int             `json:"max_attempts"`
+	LastHTTPStatus *int            `json:"last_http_status,omitempty"`
+	LastError      *string         `json:"last_error,omitempty"`
+	NextRetryAt    *time.Time      `json:"next_retry_at,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
 }
