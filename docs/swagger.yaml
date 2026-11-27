@@ -1,0 +1,599 @@
+basePath: /
+definitions:
+  github_com_Inf-R_blitzgate_internal_domain.AuthResponse:
+    properties:
+      access_token:
+        type: string
+      expires_at:
+        type: string
+      token_type:
+        type: string
+      user:
+        $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.User'
+    type: object
+  github_com_Inf-R_blitzgate_internal_domain.CreateEventInput:
+    properties:
+      description:
+        maxLength: 2000
+        type: string
+      sale_ends_at:
+        type: string
+      sale_starts_at:
+        type: string
+      ticket_tiers:
+        items:
+          $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.CreateTicketTierInput'
+        minItems: 1
+        type: array
+      title:
+        maxLength: 150
+        minLength: 3
+        type: string
+    required:
+    - sale_ends_at
+    - sale_starts_at
+    - ticket_tiers
+    - title
+    type: object
+  github_com_Inf-R_blitzgate_internal_domain.CreateOrderInput:
+    properties:
+      quantity:
+        maximum: 10
+        minimum: 1
+        type: integer
+      ticket_tier_id:
+        type: string
+    required:
+    - quantity
+    - ticket_tier_id
+    type: object
+  github_com_Inf-R_blitzgate_internal_domain.CreateTicketTierInput:
+    properties:
+      name:
+        maxLength: 80
+        minLength: 2
+        type: string
+      price_idr:
+        minimum: 0
+        type: integer
+      total_stock:
+        type: integer
+    required:
+    - name
+    - total_stock
+    type: object
+  github_com_Inf-R_blitzgate_internal_domain.Event:
+    properties:
+      created_at:
+        type: string
+      created_by:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      sale_ends_at:
+        type: string
+      sale_starts_at:
+        type: string
+      status:
+        type: string
+      ticket_tiers:
+        items:
+          $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.TicketTier'
+        type: array
+      title:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  github_com_Inf-R_blitzgate_internal_domain.LoginInput:
+    properties:
+      email:
+        type: string
+      password:
+        type: string
+    required:
+    - email
+    - password
+    type: object
+  github_com_Inf-R_blitzgate_internal_domain.Order:
+    properties:
+      created_at:
+        type: string
+      id:
+        type: string
+      idempotency_key:
+        type: string
+      paid_at:
+        type: string
+      quantity:
+        type: integer
+      status:
+        type: string
+      ticket_tier_id:
+        type: string
+      total_price_idr:
+        type: integer
+      updated_at:
+        type: string
+      user_id:
+        type: string
+    type: object
+  github_com_Inf-R_blitzgate_internal_domain.RegisterInput:
+    properties:
+      email:
+        type: string
+      full_name:
+        maxLength: 100
+        minLength: 2
+        type: string
+      password:
+        maxLength: 72
+        minLength: 8
+        type: string
+    required:
+    - email
+    - full_name
+    - password
+    type: object
+  github_com_Inf-R_blitzgate_internal_domain.TicketTier:
+    properties:
+      available_stock:
+        type: integer
+      created_at:
+        type: string
+      event_id:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      price_idr:
+        type: integer
+      total_stock:
+        type: integer
+      updated_at:
+        type: string
+    type: object
+  github_com_Inf-R_blitzgate_internal_domain.User:
+    properties:
+      created_at:
+        type: string
+      email:
+        type: string
+      full_name:
+        type: string
+      id:
+        type: string
+      role:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  github_com_Inf-R_blitzgate_pkg_response.Envelope:
+    properties:
+      data: {}
+      error:
+        $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.ErrorBody'
+      meta:
+        $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Meta'
+      success:
+        type: boolean
+    type: object
+  github_com_Inf-R_blitzgate_pkg_response.ErrorBody:
+    properties:
+      code:
+        type: string
+      message:
+        type: string
+    type: object
+  github_com_Inf-R_blitzgate_pkg_response.Meta:
+    properties:
+      request_id:
+        type: string
+    type: object
+  internal_handler.HealthResponse:
+    properties:
+      database:
+        example: up
+        type: string
+      status:
+        example: ok
+        type: string
+    type: object
+info:
+  contact: {}
+  description: High-concurrency Flash-Sale Ticketing & Reliable Webhook Delivery Engine.
+  title: BlitzGate API
+  version: "1.0"
+paths:
+  /api/v1/auth/login:
+    post:
+      consumes:
+      - application/json
+      description: Validates credentials and returns a JWT access token
+      parameters:
+      - description: Login payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.LoginInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.AuthResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+      summary: Authenticate user
+      tags:
+      - Auth
+  /api/v1/auth/register:
+    post:
+      consumes:
+      - application/json
+      description: Creates a new buyer account and returns a JWT access token
+      parameters:
+      - description: Registration payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.RegisterInput'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.AuthResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+      summary: Register a new user
+      tags:
+      - Auth
+  /api/v1/events:
+    get:
+      description: Returns published flash-sale events with ticket tiers and available
+        stock
+      parameters:
+      - description: Page size (default 20, max 100)
+        in: query
+        name: limit
+        type: integer
+      - description: Offset (default 0)
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.Event'
+                  type: array
+              type: object
+      summary: List published events
+      tags:
+      - Events
+    post:
+      consumes:
+      - application/json
+      description: Creates a published event along with its ticket tiers (Admin only)
+      parameters:
+      - description: Event payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.CreateEventInput'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.Event'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+      security:
+      - BearerAuth: []
+      summary: Create flash-sale event
+      tags:
+      - Events
+  /api/v1/events/{id}:
+    get:
+      description: Returns a single event and all its ticket tiers
+      parameters:
+      - description: Event UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.Event'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+      summary: Get event details
+      tags:
+      - Events
+  /api/v1/orders:
+    get:
+      description: Returns orders belonging to the authenticated user
+      parameters:
+      - description: Page size (default 20, max 100)
+        in: query
+        name: limit
+        type: integer
+      - description: Offset (default 0)
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.Order'
+                  type: array
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+      security:
+      - BearerAuth: []
+      summary: List caller's orders
+      tags:
+      - Orders
+    post:
+      consumes:
+      - application/json
+      description: Atomically deducts ticket stock and creates an order. Requires
+        an Idempotency-Key header to prevent duplicate orders.
+      parameters:
+      - description: Unique per-request idempotency key (e.g. UUID)
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: Order payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.CreateOrderInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.Order'
+              type: object
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.Order'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+      security:
+      - BearerAuth: []
+      summary: Checkout flash-sale tickets
+      tags:
+      - Orders
+  /api/v1/orders/{id}:
+    get:
+      description: Returns an order owned by the caller (or any order for Admin)
+      parameters:
+      - description: Order UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.Order'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+      security:
+      - BearerAuth: []
+      summary: Get order details
+      tags:
+      - Orders
+  /api/v1/orders/{id}/pay:
+    post:
+      description: Simulates payment confirmation, transitioning order status from
+        PENDING to PAID
+      parameters:
+      - description: Order UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Inf-R_blitzgate_internal_domain.Order'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+      security:
+      - BearerAuth: []
+      summary: Confirm order payment
+      tags:
+      - Orders
+  /health:
+    get:
+      description: Returns API and PostgreSQL connectivity status
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/internal_handler.HealthResponse'
+              type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_Inf-R_blitzgate_pkg_response.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/internal_handler.HealthResponse'
+              type: object
+      summary: Health check
+      tags:
+      - System
+securityDefinitions:
+  BearerAuth:
+    description: 'Enter your JWT token as: Bearer <token>'
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"
