@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/Inf-R/blitzgate/internal/domain"
@@ -10,11 +11,27 @@ import (
 )
 
 type OrderService struct {
-	orders domain.OrderRepository
+	orders     domain.OrderRepository
+	events     domain.EventRepository
+	eventCache domain.EventCache
+	webhooks   domain.WebhookService
+	logger     *slog.Logger
 }
 
-func NewOrderService(orders domain.OrderRepository) *OrderService {
-	return &OrderService{orders: orders}
+func NewOrderService(
+	orders domain.OrderRepository,
+	events domain.EventRepository,
+	eventCache domain.EventCache,
+	webhooks domain.WebhookService,
+	logger *slog.Logger,
+) *OrderService {
+	return &OrderService{
+		orders:     orders,
+		events:     events,
+		eventCache: eventCache,
+		webhooks:   webhooks,
+		logger:     logger,
+	}
 }
 
 func (s *OrderService) CreateOrder(
@@ -36,7 +53,28 @@ func (s *OrderService) CreateOrder(
 		return nil, false, fmt.Errorf("%w: quantity must be between 1 and 10", domain.ErrInvalidInput)
 	}
 
-	return s.orders.CreateAtomic(ctx, userID, input.TicketTierID, input.Quantity, key)
+	order, created, err := s.orders.CreateAtomic(ctx, userID, input.TicketTierID, input.Quantity, key)
+	if err != nil {
+		return nil, false, err
+	}
+
+	// Invalidate cached event stock after a new atomic deduction
+	if created && s.eventCache != nil {
+		var eventID string
+		if s.events != nil {
+			if id, findErr := s.events.FindEventIDByTierID(ctx, input.TicketTierID); findErr == nil {
+				eventID = id
+			}
+		}
+		if cacheErr := s.eventCache.InvalidateEvent(ctx, eventID); cacheErr != nil && s.logger != nil {
+			s.logger.Warn("failed to invalidate event cache after order",
+				slog.String("order_id", order.ID),
+				slog.Any("error", cacheErr),
+			)
+		}
+	}
+
+	return order, created, nil
 }
 
 func (s *OrderService) GetOrder(ctx context.Context, userID, role, orderID string) (*domain.Order, error) {
@@ -75,6 +113,20 @@ func (s *OrderService) PayOrder(ctx context.Context, userID, orderID string) (*d
 		return nil, fmt.Errorf("%w: invalid order id", domain.ErrInvalidInput)
 	}
 
-	// Outbound webhook dispatch for "order.paid" events hooks in after payment confirmation.
-	return s.orders.MarkPaid(ctx, orderID, userID)
+	order, err := s.orders.MarkPaid(ctx, orderID, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Dispatch asynchronous outbound webhook jobs without blocking payment confirmation
+	if s.webhooks != nil {
+		if dispatchErr := s.webhooks.DispatchOrderPaid(ctx, order); dispatchErr != nil && s.logger != nil {
+			s.logger.Error("failed to dispatch order.paid webhooks",
+				slog.String("order_id", order.ID),
+				slog.Any("error", dispatchErr),
+			)
+		}
+	}
+
+	return order, nil
 }
