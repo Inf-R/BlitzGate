@@ -1,0 +1,6 @@
+DROP TABLE IF EXISTS webhook_deliveries;
+DROP TABLE IF EXISTS webhook_endpoints;
+DROP TABLE IF EXISTS orders;
+DROP TABLE IF EXISTS ticket_tiers;
+DROP TABLE IF EXISTS events;
+DROP TABLE IF EXISTS users;
