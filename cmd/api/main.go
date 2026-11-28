@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log/slog"
 	"net/http"
 	"os"
@@ -30,6 +31,12 @@ import (
 // @name            Authorization
 // @description     Enter your JWT token as: Bearer <token>
 func main() {
+	healthCheck := flag.Bool("healthcheck", false, "run HTTP health probe against local API server and exit")
+	flag.Parse()
+	if *healthCheck {
+		os.Exit(runHealthProbe())
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("failed to load configuration", slog.Any("error", err))
@@ -39,7 +46,7 @@ func main() {
 	logger := newLogger(cfg.LogLevel)
 	slog.SetDefault(logger)
 
-	if cfg.AppEnv == "production" {
+	if cfg.AppEnv == "production" || cfg.AppEnv == "staging" {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
@@ -154,4 +161,21 @@ func newLogger(levelStr string) *slog.Logger {
 		level = slog.LevelInfo
 	}
 	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+}
+
+func runHealthProbe() int {
+	port := os.Getenv("APP_PORT")
+	if port == "" {
+		port = "8080"
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/health")
+	if err != nil {
+		return 1
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
 }
