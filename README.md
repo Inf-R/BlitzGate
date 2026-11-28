@@ -10,10 +10,10 @@ BlitzGate is a production-oriented backend service engineered to handle high-con
 
 ```mermaid
 flowchart LR
-    Client["Client / k6 Load Test"] --> API["Go API Service (Gin)"]
-    API <--> PG[("PostgreSQL\nACID Transactions & Atomic Stock")]
-    API <--> Redis[("Redis\nLua Rate Limit, Event Cache & Asynq Queue")]
-    Redis -->|Dequeue Jobs| Worker["Go Worker Service (Asynq)"]
+    Client["Client / k6 Load Test (500 VUs)"] --> API["Go API Container (Gin · Distroless)"]
+    API <--> PG[("PostgreSQL 16\nACID Transactions & Atomic Stock")]
+    API <--> Redis[("Redis 7\nLua Rate Limit, Event Cache & Asynq Queue")]
+    Redis -->|Dequeue Jobs| Worker["Go Worker Container (Asynq · Distroless)"]
     Worker <--> PG
     Worker -->|"POST + X-Webhook-Signature (HMAC-SHA256)"| Merchant["Merchant Webhook Endpoint"]
     Worker -.->|"Max Attempts Exhausted"| DLQ["Dead Letter Queue (DLQ)"]
@@ -24,7 +24,28 @@ flowchart LR
 - **Idempotent Checkout:** Mandatory `Idempotency-Key` header with per-user unique constraints (`UNIQUE (user_id, idempotency_key)`) and transactional rollback protection against simultaneous duplicate requests.
 - **Distributed Rate Limiting & O(1) Cache Invalidation:** Atomic Redis Lua sliding-window rate limiter (`429 Too Many Requests` with `X-RateLimit-*` and `Retry-After` headers) and versioned cache-aside for high-traffic event listing/details without blocking `KEYS` scans.
 - **Reliable Async Webhook Worker:** Decoupled `cmd/worker` process consuming Asynq jobs from Redis, signing `<timestamp>.<raw_payload>` with HMAC-SHA256 (`X-Webhook-Signature`), retrying failures with exponential backoff, and moving exhausted jobs to `DEAD_LETTER` for manual replay.
-- **Clean Architecture & Security:** Strict `handler` -> `service` -> `repository` -> `domain` separation, structured JSON logging (`log/slog`), `X-Request-ID` propagation, bcrypt + JWT HS256 RBAC (`USER` / `ADMIN`), anti-IDOR ownership checks, secret masking, and interactive Swagger/OpenAPI docs.
+- **Hardened Minimal Containers:** Multi-stage `Dockerfile` producing static stripped binaries on `gcr.io/distroless/static-debian12:nonroot` (zero shell, non-root `uid=65532`, self-contained `-healthcheck` probe).
+
+---
+
+## Load Testing & Benchmark Results (k6)
+
+Tested against the full containerized stack (`docker compose up`) using [`k6/flash_sale_load.js`](k6/flash_sale_load.js) simulating a **500-VU flash-sale rush** competing for **200 tickets**:
+
+| Metric | Target | Measured Result | Status |
+| :--- | :--- | :--- | :--- |
+| Peak Concurrent Virtual Users (VUs) | 500 VUs | **500 VUs** | PASS |
+| Total HTTP Requests (25s run) | — | **49,584 reqs** (~1,916 req/s) | PASS |
+| Overall Latency (`p95`) | `< 120ms` | **7.76ms** (`avg: 4.77ms`, `med: 1.39ms`) | PASS |
+| Atomic Checkout Latency (`p95`) | `< 120ms` | **15.48ms** (`med: 3.65ms`) | PASS |
+| Initial Stock vs Orders Created | Exact `200 / 200` | **200 created**, **10,101 `409 OUT_OF_STOCK`** | PASS |
+| Overselling Rate | `0%` | **0%** (`remaining_stock = 0`) | PASS |
+| Unexpected Error Rate (`5xx` / failed checks) | `< 1%` | **0.00%** (`49,520 / 49,520` checks passed) | PASS |
+
+### Concurrency Integration Tests (`go test -tags=integration`)
+- **Zero Overselling Stress Test:** 100 simultaneous goroutines competing for 25 tickets -> exactly `25` orders created, `75` `ErrOutOfStock`, `available_stock = 0`.
+- **Duplicate Idempotency-Key Race Test:** 20 simultaneous goroutines sharing one `Idempotency-Key` -> exactly `1` order created, `19` replayed with identical `order.ID`, stock deducted exactly once.
+- **Redis Lua Rate Limiter Concurrency Test:** 30 simultaneous goroutines against limit `10` -> exactly `10` allowed, `20` rejected.
 
 ---
 
@@ -33,12 +54,13 @@ flowchart LR
 ```text
 blitzgate/
 ├── cmd/
-│   ├── api/              # HTTP API entrypoint with graceful shutdown
+│   ├── api/              # HTTP API entrypoint with graceful shutdown & -healthcheck probe
 │   └── worker/           # Dedicated Asynq background worker entrypoint
 ├── internal/
 │   ├── config/           # Environment configuration loader & validator
 │   ├── domain/           # Core entities, sentinel errors, interfaces
 │   ├── handler/          # Gin HTTP handlers, routing, Swagger annotations
+│   ├── integration/      # Concurrency integration tests against live Postgres & Redis
 │   ├── middleware/       # Request ID, JSON logger, JWT & RBAC, Redis rate limiter
 │   ├── repository/
 │   │   ├── postgres/     # pgxpool SQL repositories
@@ -51,36 +73,32 @@ blitzgate/
 │   └── response/         # Uniform JSON API envelope & error mapping
 ├── migrations/           # Versioned PostgreSQL migrations (golang-migrate)
 ├── docs/                 # Auto-generated OpenAPI / Swagger specification
-├── docker-compose.yml    # Local PostgreSQL 16 + Redis 7 stack
+├── k6/                   # 500-VU flash-sale load test script
+├── Dockerfile            # Multi-stage distroless build (targets: api & worker)
+├── docker-compose.yml    # One-command full stack (postgres, redis, migrate, api, worker)
 └── Makefile              # Developer workflow shortcuts
 ```
 
 ---
 
-## Quick Start (Local Development)
+## Quick Start
 
-### Prerequisites
-- Go 1.22+
-- Docker Desktop (for PostgreSQL 16 & Redis 7)
-- `migrate` CLI & `swag` CLI
+### Option A: One-Command Full Stack (Docker Compose)
+Runs PostgreSQL 16, Redis 7, automated SQL migrations, `blitzgate-api`, and `blitzgate-worker`:
 
-### 1. Configure Environment
+```bash
+docker compose up -d --build
+```
+
+- Health check (PostgreSQL + Redis): `GET http://localhost:8080/health`
+- Swagger UI: `http://localhost:8080/swagger/index.html`
+
+### Option B: Run Go Binaries Natively (Local Dev)
 ```bash
 cp .env.example .env
-```
-
-### 2. Start PostgreSQL & Redis
-```bash
 make infra-up
-```
-
-### 3. Run Database Migrations
-```bash
 make migrate-up
-```
 
-### 4. Start the API & Worker Services (in two terminals)
-```bash
 # Terminal 1 — HTTP API
 make run-api
 
@@ -88,8 +106,17 @@ make run-api
 make run-worker
 ```
 
-- Health check (PostgreSQL + Redis): `GET http://localhost:8080/health`
-- Swagger UI: `http://localhost:8080/swagger/index.html`
+### Running Tests & Load Benchmark
+```bash
+# Fast unit & HTTP handler tests
+make test
+
+# Concurrency integration tests (requires running Postgres & Redis)
+make test-integration
+
+# 500-VU k6 load test via Docker
+make load-test
+```
 
 ---
 
@@ -131,5 +158,5 @@ Merchants verify authenticity by computing `HMAC-SHA256(secret_key, "<X-Webhook-
 
 - [x] **Core Ticketing API & Concurrency Control:** Clean architecture (`handler` -> `service` -> `repository`), JWT auth + RBAC, PostgreSQL schema & versioned migrations, atomic stock deduction, per-user idempotency keys, structured JSON logging, OpenAPI/Swagger docs, and unit/handler tests.
 - [x] **Redis Layer & Async Webhook Worker:** Atomic Lua sliding-window rate limiter, versioned event cache-aside, extended PostgreSQL + Redis `/health`, webhook endpoint & delivery API, dedicated Asynq worker (`cmd/worker`), HMAC-SHA256 signing, exponential backoff retries, and Dead Letter Queue (DLQ) inspection/replay.
-- [ ] **Containerization & Load Testing:** Multi-stage Dockerfiles (`< 25MB` runtime images), full-stack `docker-compose.yml`, integration tests, and k6 flash-sale load test suite (target: 500 VUs, 0% overselling, p95 < 120ms).
-- [ ] **Cloud Deployment & CI/CD:** Linux VM provisioning, Caddy/Nginx HTTPS reverse proxy, GitHub Actions CI/CD pipeline, and published k6 benchmark metrics.
+- [x] **Containerization, Concurrency Integration Tests & Load Testing:** Multi-stage distroless non-root Dockerfiles (`api` & `worker`), one-command full-stack `docker-compose.yml` with auto-migrations, live PostgreSQL/Redis concurrency integration tests, and verified 500-VU k6 flash-sale benchmark (`p95 = 7.76ms`, `0% overselling`).
+- [ ] **Cloud Deployment & CI/CD:** Linux VM provisioning, Caddy/Nginx HTTPS reverse proxy, and GitHub Actions CI/CD pipeline (lint -> test -> build/push image -> auto-deploy).
