@@ -1,0 +1,213 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-unit-test:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting (gofmt)
+        run: |
+          unformatted=$(gofmt -l ./cmd ./internal ./pkg)
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Static analysis (go vet)
+        run: |
+          go vet ./...
+          go vet -tags=integration ./internal/integration/...
+
+      - name: Run unit & HTTP handler tests with race detector
+        run: |
+          go test -v -race -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
+
+      - name: Verify production Compose syntax
+        run: |
+          DOMAIN=:80 POSTGRES_PASSWORD=ci_pg REDIS_PASSWORD=ci_redis JWT_SECRET=ci_jwt_secret_key_32_characters_long \
+            docker compose -f deploy/docker-compose.prod.yml config --quiet
+
+  integration-test:
+    name: Concurrency Integration Tests
+    runs-on: ubuntu-latest
+    needs: lint-and-unit-test
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: blitzgate
+          POSTGRES_PASSWORD: blitzgate_secret
+          POSTGRES_DB: blitzgate
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U blitzgate -d blitzgate"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Apply PostgreSQL migrations
+        run: |
+          docker run --rm --network host \
+            -v "${{ github.workspace }}/migrations:/migrations:ro" \
+            migrate/migrate:v4.18.2 \
+            -path /migrations \
+            -database "postgres://blitzgate:blitzgate_secret@127.0.0.1:5432/blitzgate?sslmode=disable" \
+            up
+
+      - name: Run concurrency integration tests with race detector
+        env:
+          INTEGRATION_DATABASE_URL: postgres://blitzgate:blitzgate_secret@127.0.0.1:5432/blitzgate?sslmode=disable
+          INTEGRATION_REDIS_ADDR: 127.0.0.1:6379
+        run: go test -v -race -count=1 -tags=integration ./internal/integration/...
+
+  build-and-push:
+    name: Build & Push Distroless Images
+    runs-on: ubuntu-latest
+    needs: integration-test
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.meta.outputs.sha_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase image coordinates
+        id: meta
+        run: |
+          owner_lc=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          sha_short="${GITHUB_SHA::7}"
+          echo "owner=${owner_lc}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=sha-${sha_short}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: api
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/blitzgate-api:latest
+            ghcr.io/${{ steps.meta.outputs.owner }}/blitzgate-api:${{ steps.meta.outputs.sha_tag }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
+      - name: Build and push Worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: worker
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/blitzgate-worker:latest
+            ghcr.io/${{ steps.meta.outputs.owner }}/blitzgate-worker:${{ steps.meta.outputs.sha_tag }}
+          cache-from: type=gha,scope=worker
+          cache-to: type=gha,mode=max,scope=worker
+
+  deploy:
+    name: Deploy to Cloud VM
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    # Enable automatic deployment by setting repository variable DEPLOY_ENABLED=true
+    # and configuring SSH_HOST, SSH_USER, SSH_PRIVATE_KEY (optional: SSH_PORT) secrets.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH client
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+
+      - name: Sync deployment manifests & SQL migrations
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "${SSH_USER}@${SSH_HOST}" "mkdir -p /opt/blitzgate/deploy /opt/blitzgate/migrations"
+          scp -i ~/.ssh/deploy_key -P "$SSH_PORT" deploy/Caddyfile deploy/docker-compose.prod.yml "${SSH_USER}@${SSH_HOST}:/opt/blitzgate/deploy/"
+          scp -i ~/.ssh/deploy_key -P "$SSH_PORT" migrations/*.sql "${SSH_USER}@${SSH_HOST}:/opt/blitzgate/migrations/"
+
+      - name: Pull images, migrate, restart stack, and verify health
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "${SSH_USER}@${SSH_HOST}" bash -s <<EOF
+            set -euo pipefail
+            cd /opt/blitzgate
+            echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+            export IMAGE_TAG="${IMAGE_TAG}"
+            docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod pull api worker
+            docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d --wait --remove-orphans
+            docker exec blitzgate-api /app/api -healthcheck
+            docker image prune -f
+          EOF
