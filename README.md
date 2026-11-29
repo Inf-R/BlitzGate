@@ -1,8 +1,14 @@
 # BlitzGate
 
-**High-Concurrency Flash-Sale Ticketing & Reliable Webhook Delivery Engine** built in Go.
+[![CI/CD Pipeline](https://github.com/Inf-R/blitzgate/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Inf-R/blitzgate/actions/workflows/ci-cd.yml)
+![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Distroless%20Non--Root-2496ED?logo=docker&logoColor=white)
 
-BlitzGate is a production-oriented backend service engineered to handle high-concurrency flash-sale checkouts with **zero overselling**, strict **idempotency guarantees**, Redis-backed **sliding-window rate limiting & caching**, and **asynchronous outbound webhook delivery** with HMAC-SHA256 signing, exponential backoff retries, and Dead Letter Queue (DLQ) replay.
+**High-Concurrency Flash-Sale Ticketing & Reliable Webhook Delivery Engine** built from scratch in Go.
+
+BlitzGate is a production-grade backend & cloud engineering project built to handle bursty flash-sale checkouts with **0% overselling**, strict **idempotency guarantees**, **Redis Lua sliding-window rate limiting & O(1) versioned caching**, and **decoupled asynchronous webhook delivery** featuring HMAC-SHA256 anti-replay signing, exponential backoff retries, Dead Letter Queue (DLQ) replay, hardened distroless containers, automatic HTTPS reverse proxying, and a 4-stage GitHub Actions CI/CD pipeline.
 
 ---
 
@@ -10,10 +16,18 @@ BlitzGate is a production-oriented backend service engineered to handle high-con
 
 ```mermaid
 flowchart LR
-    Client["Client / k6 Load Test (500 VUs)"] --> API["Go API Container (Gin · Distroless)"]
-    API <--> PG[("PostgreSQL 16\nACID Transactions & Atomic Stock")]
-    API <--> Redis[("Redis 7\nLua Rate Limit, Event Cache & Asynq Queue")]
-    Redis -->|Dequeue Jobs| Worker["Go Worker Container (Asynq · Distroless)"]
+    Client["Client / k6 Load Test (500 VUs)"] -->|HTTPS 443| Caddy["Caddy Reverse Proxy\nAuto-TLS · Security Headers"]
+    Caddy -->|Internal Network| API["Go API Container\nGin · Distroless Non-Root"]
+
+    subgraph Internal["Isolated Docker Network (No Public DB/Redis Ports)"]
+        PG[("PostgreSQL 16\nACID · Atomic Stock · Audit Trail")]
+        Redis[("Redis 7\nLua Rate Limit · Cache · Asynq Queue")]
+        Worker["Go Worker Container\nAsynq · Distroless Non-Root"]
+    end
+
+    API <--> PG
+    API <--> Redis
+    Redis -->|Dequeue Jobs| Worker
     Worker <--> PG
     Worker -->|"POST + X-Webhook-Signature (HMAC-SHA256)"| Merchant["Merchant Webhook Endpoint"]
     Worker -.->|"Max Attempts Exhausted"| DLQ["Dead Letter Queue (DLQ)"]
@@ -21,30 +35,31 @@ flowchart LR
 
 ### Key Engineering Highlights
 - **Zero Overselling:** Atomic conditional stock deduction (`UPDATE ticket_tiers SET available_stock = available_stock - $1 WHERE id = $2 AND available_stock >= $1`) backed by database `CHECK (available_stock >= 0)` constraints.
-- **Idempotent Checkout:** Mandatory `Idempotency-Key` header with per-user unique constraints (`UNIQUE (user_id, idempotency_key)`) and transactional rollback protection against simultaneous duplicate requests.
-- **Distributed Rate Limiting & O(1) Cache Invalidation:** Atomic Redis Lua sliding-window rate limiter (`429 Too Many Requests` with `X-RateLimit-*` and `Retry-After` headers) and versioned cache-aside for high-traffic event listing/details without blocking `KEYS` scans.
-- **Reliable Async Webhook Worker:** Decoupled `cmd/worker` process consuming Asynq jobs from Redis, signing `<timestamp>.<raw_payload>` with HMAC-SHA256 (`X-Webhook-Signature`), retrying failures with exponential backoff, and moving exhausted jobs to `DEAD_LETTER` for manual replay.
-- **Hardened Minimal Containers:** Multi-stage `Dockerfile` producing static stripped binaries on `gcr.io/distroless/static-debian12:nonroot` (zero shell, non-root `uid=65532`, self-contained `-healthcheck` probe).
+- **Race-Safe Idempotent Checkout:** Mandatory `Idempotency-Key` header enforced by `UNIQUE (user_id, idempotency_key)` plus `ON CONFLICT DO NOTHING` transactional rollback protection against simultaneous duplicate requests (`X-Idempotency-Replayed: true`).
+- **Distributed Rate Limiting & O(1) Cache Invalidation:** Atomic Redis Lua sliding-window rate limiter (`429 Too Many Requests` with `X-RateLimit-*` and `Retry-After` headers, fail-open resilience) and versioned cache-aside (`INCR` version counter instead of blocking `KEYS` scans).
+- **Reliable Async Webhook Worker:** Separate `cmd/worker` container consuming Asynq jobs from Redis, signing `<timestamp>.<raw_payload>` with HMAC-SHA256 (`X-Webhook-Signature`), retrying failures with exponential backoff, and moving exhausted jobs to `DEAD_LETTER` for manual replay.
+- **Hardened Distroless Containers:** Single multi-stage `Dockerfile` producing stripped static binaries (`-trimpath -tags="nomsgpack" -ldflags="-s -w"`) on `gcr.io/distroless/static-debian12:nonroot` (zero shell, non-root `uid=65532`, built-in `-healthcheck` binary probe).
+- **Cloud-Ready Operations & CI/CD:** Caddy reverse proxy with automatic Let's Encrypt HTTPS & security headers, UFW + fail2ban VM hardening script, and a 4-stage GitHub Actions pipeline pushing images to GHCR with optional zero-touch SSH auto-deploy.
 
 ---
 
 ## Load Testing & Benchmark Results (k6)
 
-Tested against the full containerized stack (`docker compose up`) using [`k6/flash_sale_load.js`](k6/flash_sale_load.js) simulating a **500-VU flash-sale rush** competing for **200 tickets**:
+Benchmarked against the containerized full stack (`docker compose up`) using [`k6/flash_sale_load.js`](k6/flash_sale_load.js) simulating a **500-VU flash-sale rush** competing for **200 tickets**:
 
 | Metric | Target | Measured Result | Status |
 | :--- | :--- | :--- | :--- |
 | Peak Concurrent Virtual Users (VUs) | 500 VUs | **500 VUs** | PASS |
 | Total HTTP Requests (25s run) | — | **49,584 reqs** (~1,916 req/s) | PASS |
 | Overall Latency (`p95`) | `< 120ms` | **7.76ms** (`avg: 4.77ms`, `med: 1.39ms`) | PASS |
-| Atomic Checkout Latency (`p95`) | `< 120ms` | **15.48ms** (`med: 3.65ms`) | PASS |
+| Atomic Checkout Write Latency (`p95`) | `< 120ms` | **15.48ms** (`med: 3.65ms`) | PASS |
 | Initial Stock vs Orders Created | Exact `200 / 200` | **200 created**, **10,101 `409 OUT_OF_STOCK`** | PASS |
 | Overselling Rate | `0%` | **0%** (`remaining_stock = 0`) | PASS |
 | Unexpected Error Rate (`5xx` / failed checks) | `< 1%` | **0.00%** (`49,520 / 49,520` checks passed) | PASS |
 
-### Concurrency Integration Tests (`go test -tags=integration`)
-- **Zero Overselling Stress Test:** 100 simultaneous goroutines competing for 25 tickets -> exactly `25` orders created, `75` `ErrOutOfStock`, `available_stock = 0`.
-- **Duplicate Idempotency-Key Race Test:** 20 simultaneous goroutines sharing one `Idempotency-Key` -> exactly `1` order created, `19` replayed with identical `order.ID`, stock deducted exactly once.
+### Concurrency Integration Tests (`go test -race -tags=integration`)
+- **Zero Overselling Stress Test:** 100 simultaneous goroutines released via a start barrier competing for 25 tickets -> exactly `25` orders created, `75` `ErrOutOfStock`, `available_stock = 0`.
+- **Duplicate Idempotency-Key Race Test:** 20 simultaneous goroutines sharing one `Idempotency-Key` -> exactly `1` order created, `19` replayed with identical `order.ID`, stock deducted once.
 - **Redis Lua Rate Limiter Concurrency Test:** 30 simultaneous goroutines against limit `10` -> exactly `10` allowed, `20` rejected.
 
 ---
@@ -53,11 +68,18 @@ Tested against the full containerized stack (`docker compose up`) using [`k6/fla
 
 ```text
 blitzgate/
+├── .github/workflows/
+│   └── ci-cd.yml         # 4-stage CI/CD: lint/test -> integration -> GHCR push -> SSH deploy
 ├── cmd/
 │   ├── api/              # HTTP API entrypoint with graceful shutdown & -healthcheck probe
 │   └── worker/           # Dedicated Asynq background worker entrypoint
+├── deploy/
+│   ├── Caddyfile         # Auto-HTTPS reverse proxy with HSTS & security headers
+│   ├── docker-compose.prod.yml  # Isolated production stack (ports 80/443 public only)
+│   ├── .env.prod.example # Production secrets template
+│   └── setup-vm.sh       # Ubuntu 22.04/24.04 Docker + UFW + fail2ban hardening script
 ├── internal/
-│   ├── config/           # Environment configuration loader & validator
+│   ├── config/           # Environment configuration loader & fail-fast validator
 │   ├── domain/           # Core entities, sentinel errors, interfaces
 │   ├── handler/          # Gin HTTP handlers, routing, Swagger annotations
 │   ├── integration/      # Concurrency integration tests against live Postgres & Redis
@@ -75,16 +97,16 @@ blitzgate/
 ├── docs/                 # Auto-generated OpenAPI / Swagger specification
 ├── k6/                   # 500-VU flash-sale load test script
 ├── Dockerfile            # Multi-stage distroless build (targets: api & worker)
-├── docker-compose.yml    # One-command full stack (postgres, redis, migrate, api, worker)
+├── docker-compose.yml    # One-command local full stack (postgres, redis, migrate, api, worker)
 └── Makefile              # Developer workflow shortcuts
 ```
 
 ---
 
-## Quick Start
+## Quick Start (Local)
 
 ### Option A: One-Command Full Stack (Docker Compose)
-Runs PostgreSQL 16, Redis 7, automated SQL migrations, `blitzgate-api`, and `blitzgate-worker`:
+Starts PostgreSQL 16, Redis 7, automated SQL migrations, `blitzgate-api`, and `blitzgate-worker`:
 
 ```bash
 docker compose up -d --build
@@ -93,7 +115,7 @@ docker compose up -d --build
 - Health check (PostgreSQL + Redis): `GET http://localhost:8080/health`
 - Swagger UI: `http://localhost:8080/swagger/index.html`
 
-### Option B: Run Go Binaries Natively (Local Dev)
+### Option B: Run Go Binaries Natively
 ```bash
 cp .env.example .env
 make infra-up
@@ -106,7 +128,7 @@ make run-api
 make run-worker
 ```
 
-### Running Tests & Load Benchmark
+### Tests & Load Benchmark
 ```bash
 # Fast unit & HTTP handler tests
 make test
@@ -120,6 +142,33 @@ make load-test
 
 ---
 
+## CI/CD Pipeline & Cloud Production Deployment
+
+### GitHub Actions Pipeline (`.github/workflows/ci-cd.yml`)
+1. **Lint & Unit Tests:** `gofmt` verification, `go vet` (including integration build tag), `go test -race -coverprofile`, and `docker-compose.prod.yml` syntax validation.
+2. **Concurrency Integration Tests:** Spins up live PostgreSQL 16 and Redis 7 service containers, applies SQL migrations, and executes all race-condition tests with `-race`.
+3. **Build & Push Images:** Multi-stage Buildx build with GitHub Actions layer cache; pushes `ghcr.io/<owner>/blitzgate-api` and `blitzgate-worker` (`latest` + `sha-<short>`) on merges to `main`.
+4. **Automated SSH Deployment (Opt-In):** Enabled when repository variable `DEPLOY_ENABLED=true` and secrets `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY` (optional: `SSH_PORT`) are configured. Syncs `deploy/` & `migrations/`, pulls new SHA-tagged images, runs migrations, restarts containers, and verifies `/app/api -healthcheck`.
+
+### Provisioning a Cloud Linux VM (AWS EC2 / GCP / VPS)
+```bash
+# 1. On a fresh Ubuntu 22.04/24.04 VM: install Docker, UFW (22/80/443 only), and fail2ban
+sudo bash deploy/setup-vm.sh
+
+# 2. Configure production secrets on the VM
+cp deploy/.env.prod.example /opt/blitzgate/deploy/.env.prod
+# Edit /opt/blitzgate/deploy/.env.prod (set DOMAIN, POSTGRES_PASSWORD, REDIS_PASSWORD, JWT_SECRET)
+
+# 3. Launch isolated production stack with automatic Let's Encrypt HTTPS
+cd /opt/blitzgate
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d
+
+# 4. Verify HTTPS & security headers
+curl -i https://<your-domain>/health
+```
+
+---
+
 ## Webhook Signature Verification
 
 Every outbound webhook request sent by `cmd/worker` includes:
@@ -128,7 +177,7 @@ Every outbound webhook request sent by `cmd/worker` includes:
 - `X-Webhook-Timestamp`: Unix timestamp in seconds
 - `X-Webhook-Signature`: `sha256=<hex_hmac>`
 
-Merchants verify authenticity by computing `HMAC-SHA256(secret_key, "<X-Webhook-Timestamp>.<raw_request_body>")` and comparing against `X-Webhook-Signature` in constant time.
+Merchants verify authenticity by computing `HMAC-SHA256(secret_key, "<X-Webhook-Timestamp>.<raw_request_body>")` and comparing against `X-Webhook-Signature` in constant time, rejecting stale timestamps (e.g., older than 5 minutes) to prevent replay attacks.
 
 ---
 
@@ -159,4 +208,4 @@ Merchants verify authenticity by computing `HMAC-SHA256(secret_key, "<X-Webhook-
 - [x] **Core Ticketing API & Concurrency Control:** Clean architecture (`handler` -> `service` -> `repository`), JWT auth + RBAC, PostgreSQL schema & versioned migrations, atomic stock deduction, per-user idempotency keys, structured JSON logging, OpenAPI/Swagger docs, and unit/handler tests.
 - [x] **Redis Layer & Async Webhook Worker:** Atomic Lua sliding-window rate limiter, versioned event cache-aside, extended PostgreSQL + Redis `/health`, webhook endpoint & delivery API, dedicated Asynq worker (`cmd/worker`), HMAC-SHA256 signing, exponential backoff retries, and Dead Letter Queue (DLQ) inspection/replay.
 - [x] **Containerization, Concurrency Integration Tests & Load Testing:** Multi-stage distroless non-root Dockerfiles (`api` & `worker`), one-command full-stack `docker-compose.yml` with auto-migrations, live PostgreSQL/Redis concurrency integration tests, and verified 500-VU k6 flash-sale benchmark (`p95 = 7.76ms`, `0% overselling`).
-- [ ] **Cloud Deployment & CI/CD:** Linux VM provisioning, Caddy/Nginx HTTPS reverse proxy, and GitHub Actions CI/CD pipeline (lint -> test -> build/push image -> auto-deploy).
+- [x] **Cloud Deployment & CI/CD:** Isolated production stack with Caddy automatic HTTPS reverse proxy & security headers, Ubuntu VM firewall/fail2ban provisioning script, and 4-stage GitHub Actions CI/CD pipeline with GHCR publishing & opt-in SSH auto-deploy.
