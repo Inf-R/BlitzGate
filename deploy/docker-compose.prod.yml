@@ -1,0 +1,174 @@
+# Production deployment stack for Cloud VM (AWS EC2 / GCP / VPS)
+# Security posture:
+#   - Only Caddy exposes ports 80/443 to the public internet.
+#   - PostgreSQL, Redis, API, and Worker stay isolated on an internal Docker network.
+#   - Redis enforces password authentication.
+#   - Containers run with bounded memory/log rotation.
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: blitzgate-caddy
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN (e.g. api.example.com or :80 for IP-only testing)}
+      ACME_EMAIL: ${ACME_EMAIL:-ops@blitzgate.dev}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - blitzgate_net
+    logging: *default-logging
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: blitzgate-postgres
+    restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-blitzgate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-blitzgate}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - blitzgate_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-blitzgate} -d ${POSTGRES_DB:-blitzgate}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+
+  redis:
+    image: redis:7-alpine
+    container_name: blitzgate-redis
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "--appendonly", "yes",
+        "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+      ]
+    volumes:
+      - redis_data:/data
+    networks:
+      - blitzgate_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    logging: *default-logging
+
+  migrate:
+    image: migrate/migrate:v4.18.2
+    container_name: blitzgate-migrate
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ../migrations:/migrations:ro
+    networks:
+      - blitzgate_net
+    command:
+      [
+        "-path", "/migrations",
+        "-database", "postgres://${POSTGRES_USER:-blitzgate}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-blitzgate}?sslmode=disable",
+        "up"
+      ]
+    logging: *default-logging
+
+  api:
+    image: ${API_IMAGE:-ghcr.io/inf-r/blitzgate-api}:${IMAGE_TAG:-latest}
+    container_name: blitzgate-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: production
+      APP_PORT: "8080"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-blitzgate}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-blitzgate}?sslmode=disable
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-50}
+      DB_MIN_CONNS: ${DB_MIN_CONNS:-10}
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_DB: "0"
+      RATE_LIMIT_AUTH_MAX: ${RATE_LIMIT_AUTH_MAX:-20}
+      RATE_LIMIT_AUTH_WINDOW: ${RATE_LIMIT_AUTH_WINDOW:-1m}
+      RATE_LIMIT_ORDER_MAX: ${RATE_LIMIT_ORDER_MAX:-10}
+      RATE_LIMIT_ORDER_WINDOW: ${RATE_LIMIT_ORDER_WINDOW:-1m}
+      EVENT_CACHE_TTL: ${EVENT_CACHE_TTL:-15s}
+      WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-5}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (min 32 chars recommended)}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-24h}
+    networks:
+      - blitzgate_net
+    healthcheck:
+      test: ["CMD", "/app/api", "-healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 256m
+    logging: *default-logging
+
+  worker:
+    image: ${WORKER_IMAGE:-ghcr.io/inf-r/blitzgate-worker}:${IMAGE_TAG:-latest}
+    container_name: blitzgate-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-blitzgate}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-blitzgate}?sslmode=disable
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-25}
+      DB_MIN_CONNS: ${DB_MIN_CONNS:-5}
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_DB: "0"
+      JWT_SECRET: ${JWT_SECRET}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-10}
+      WEBHOOK_HTTP_TIMEOUT: ${WEBHOOK_HTTP_TIMEOUT:-5s}
+      WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-5}
+      WEBHOOK_RETRY_BASE_DELAY: ${WEBHOOK_RETRY_BASE_DELAY:-5s}
+    networks:
+      - blitzgate_net
+    mem_limit: 256m
+    logging: *default-logging
+
+networks:
+  blitzgate_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
+  caddy_config:
