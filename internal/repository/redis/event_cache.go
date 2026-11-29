@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	eventKeyPrefix   = "blitzgate:event:"
-	eventListVerKey  = "blitzgate:events:list:ver"
-	eventListPrefix  = "blitzgate:events:list:"
+	eventKeyPrefix  = "blitzgate:event:"
+	eventListVerKey = "blitzgate:events:list:ver"
+	eventListPrefix = "blitzgate:events:list:"
 )
 
 type EventCache struct {

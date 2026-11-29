@@ -25,14 +25,18 @@ type spyWebhookRepo struct {
 	lastNextRetryAt  *time.Time
 }
 
-func (s *spyWebhookRepo) CreateEndpoint(_ context.Context, _ *domain.WebhookEndpoint) error { return nil }
+func (s *spyWebhookRepo) CreateEndpoint(_ context.Context, _ *domain.WebhookEndpoint) error {
+	return nil
+}
 func (s *spyWebhookRepo) ListEndpoints(_ context.Context, _, _ int) ([]domain.WebhookEndpoint, error) {
 	return nil, nil
 }
 func (s *spyWebhookRepo) FindActiveEndpointsByEvent(_ context.Context, _ string) ([]domain.WebhookEndpoint, error) {
 	return nil, nil
 }
-func (s *spyWebhookRepo) CreateDelivery(_ context.Context, _ *domain.WebhookDelivery) error { return nil }
+func (s *spyWebhookRepo) CreateDelivery(_ context.Context, _ *domain.WebhookDelivery) error {
+	return nil
+}
 func (s *spyWebhookRepo) FindDeliveryWithEndpoint(_ context.Context, _ string) (*domain.WebhookDelivery, error) {
 	return s.delivery, nil
 }
