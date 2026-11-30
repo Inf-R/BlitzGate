@@ -1,4 +1,4 @@
-# BlitzGate
+  # BlitzGate
 
 [![CI/CD Pipeline](https://github.com/Inf-R/blitzgate/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Inf-R/blitzgate/actions/workflows/ci-cd.yml)
 ![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
@@ -61,6 +61,27 @@ Benchmarked against the containerized full stack (`docker compose up`) using [`k
 - **Zero Overselling Stress Test:** 100 simultaneous goroutines released via a start barrier competing for 25 tickets -> exactly `25` orders created, `75` `ErrOutOfStock`, `available_stock = 0`.
 - **Duplicate Idempotency-Key Race Test:** 20 simultaneous goroutines sharing one `Idempotency-Key` -> exactly `1` order created, `19` replayed with identical `order.ID`, stock deducted once.
 - **Redis Lua Rate Limiter Concurrency Test:** 30 simultaneous goroutines against limit `10` -> exactly `10` allowed, `20` rejected.
+
+### Manual End-to-End Verification
+Full Swagger UI + live external `webhook.site` HMAC-SHA256 verification log: [docs/MANUAL_E2E_VERIFICATION.md](docs/MANUAL_E2E_VERIFICATION.md).
+
+---
+
+## Verification Screenshots
+
+<details open>
+<summary><strong>Swagger / OpenAPI Documentation, Live HMAC Webhook Delivery & Passing CI/CD Pipeline</strong></summary>
+
+### 1. Interactive Swagger / OpenAPI UI
+![BlitzGate Swagger UI](docs/screenshots/swagger-ui.png)
+
+### 2. Live Outbound Webhook with HMAC-SHA256 Anti-Replay Headers (`webhook.site`)
+![Live HMAC-SHA256 Webhook Delivery](docs/screenshots/webhook-hmac.png)
+
+### 3. GitHub Actions 4-Stage CI/CD Pipeline (Passing on `main`)
+![GitHub Actions CI/CD Pipeline](docs/screenshots/github-actions-ci.png)
+
+</details>
 
 ---
 
