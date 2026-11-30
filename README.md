@@ -50,12 +50,12 @@ Benchmarked against the containerized full stack (`docker compose up`) using [`k
 | Metric | Target | Measured Result | Status |
 | :--- | :--- | :--- | :--- |
 | Peak Concurrent Virtual Users (VUs) | 500 VUs | **500 VUs** | PASS |
-| Total HTTP Requests (25s run) | — | **49,584 reqs** (~1,916 req/s) | PASS |
-| Overall Latency (`p95`) | `< 120ms` | **7.76ms** (`avg: 4.77ms`, `med: 1.39ms`) | PASS |
-| Atomic Checkout Write Latency (`p95`) | `< 120ms` | **15.48ms** (`med: 3.65ms`) | PASS |
-| Initial Stock vs Orders Created | Exact `200 / 200` | **200 created**, **10,101 `409 OUT_OF_STOCK`** | PASS |
+| Total HTTP Requests (25s run) | — | **50,021 reqs** (~1,939 req/s) | PASS |
+| Overall Latency (`p95`) | `< 120ms` | **7.94ms** (`avg: 2.96ms`, `med: 1.48ms`) | PASS |
+| Atomic Checkout Write Latency (`p95`) | `< 120ms` | **13.28ms** (`avg: 7.09ms`, `med: 3.94ms`) | PASS |
+| Initial Stock vs Orders Created | Exact `200 / 200` | **200 created**, **10,195 `409 OUT_OF_STOCK`** | PASS |
 | Overselling Rate | `0%` | **0%** (`remaining_stock = 0`) | PASS |
-| Unexpected Error Rate (`5xx` / failed checks) | `< 1%` | **0.00%** (`49,520 / 49,520` checks passed) | PASS |
+| Unexpected Error Rate (`5xx` / failed checks) | `< 1%` | **0.00%** (`49,957 / 49,957` checks passed) | PASS |
 
 ### Concurrency Integration Tests (`go test -race -tags=integration`)
 - **Zero Overselling Stress Test:** 100 simultaneous goroutines released via a start barrier competing for 25 tickets -> exactly `25` orders created, `75` `ErrOutOfStock`, `available_stock = 0`.
@@ -70,7 +70,7 @@ Full Swagger UI + live external `webhook.site` HMAC-SHA256 verification log: [do
 ## Verification Screenshots
 
 <details open>
-<summary><strong>Swagger / OpenAPI Documentation, Live HMAC Webhook Delivery & Passing CI/CD Pipeline</strong></summary>
+<summary><strong>Swagger UI, Live HMAC Webhook Delivery, Concurrency Tests, k6 500-VU Benchmark & CI/CD Pipeline</strong></summary>
 
 ### 1. Interactive Swagger / OpenAPI UI
 ![BlitzGate Swagger UI](docs/screenshots/swagger-ui.png)
@@ -78,7 +78,13 @@ Full Swagger UI + live external `webhook.site` HMAC-SHA256 verification log: [do
 ### 2. Live Outbound Webhook with HMAC-SHA256 Anti-Replay Headers (`webhook.site`)
 ![Live HMAC-SHA256 Webhook Delivery](docs/screenshots/webhook-hmac.png)
 
-### 3. GitHub Actions 4-Stage CI/CD Pipeline (Passing on `main`)
+### 3. Concurrency Integration Tests (`-tags=integration`) & Docker Stack Health
+![Concurrency Integration Tests & Docker Health](docs/screenshots/integration-tests.jpg)
+
+### 4. k6 500-VU Flash-Sale Load Test Thresholds & Zero-Overselling Verification
+![k6 500-VU Load Test Thresholds](docs/screenshots/k6-benchmark.png)
+
+### 5. GitHub Actions 4-Stage CI/CD Pipeline (Passing on `main`)
 ![GitHub Actions CI/CD Pipeline](docs/screenshots/github-actions-ci.png)
 
 </details>
